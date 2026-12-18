@@ -1,0 +1,167 @@
+name: Build JDCloud RE-CS-02 ImmortalWRT
+
+on:
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: 1. 检出当前仓库 (读取 seed.config)
+        uses: actions/checkout@v4
+
+      - name: 2. 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          df -h
+
+      - name: 3. 安装编译依赖环境 (含 GCC-13 与系统预编译 gn)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y software-properties-common
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-13 g++-13 \
+            gcc-multilib g++-multilib generate-ninja git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev \
+            libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
+            p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-13 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-13 100
+
+      - name: 4. 拉取 VIKINGYFY ImmortalWRT 源码 (owrt 分支)
+        run: |
+          GH="https://github.com"
+          git clone -b owrt --single-branch "${GH}/VIKINGYFY/immortalwrt.git" openwrt
+
+      - name: 5. 添加精简插件源并更新 Feeds
+        working-directory: ./openwrt
+        run: |
+          GH="https://github.com"
+          cat << EOF >> feeds.conf.default
+          src-git vikingyfy ${GH}/VIKINGYFY/packages.git
+          src-git istore ${GH}/linkease/istore.git
+          src-git nas ${GH}/linkease/nas-packages.git
+          src-git nas_luci ${GH}/linkease/nas-packages-luci.git
+          src-git easytier ${GH}/EasyTier/luci-app-easytier.git
+          EOF
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a -f
+
+      - name: 6. 注入定制配置 (中文/主题/三频Wi-Fi/硬件加速/IP自动避让)
+        working-directory: ./openwrt
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-custom-settings
+          #!/bin/sh
+
+          # 1. 默认简体中文 & Argon 主题
+          uci set luci.main.lang='zh_cn'
+          uci set luci.main.mediaurlbase='/luci-static/argon'
+          uci commit luci
+
+          # 2. 默认后台及 SSH 密码为 password
+          echo -e "password\npassword" | passwd root
+
+          # 3. 开启所有无线频段并区分 2.4G / 5G1 / 5G2 命名
+          SSID_24G="ImmortalWrt_2.4G"
+          SSID_5G1="ImmortalWrt_5G1"
+          SSID_5G2="ImmortalWrt_5G2"
+          WIFI_PASS="12345678"
+
+          for radio in $(uci show wireless | grep "=wifi-device" | cut -d. -f2 | cut -d= -f1); do
+              uci set wireless.${radio}.disabled='0'
+              uci set wireless.${radio}.country='CN'
+          done
+
+          count_5g=0
+          for iface in $(uci show wireless | grep "=wifi-iface" | cut -d. -f2 | cut -d= -f1); do
+              dev=$(uci -q get wireless.${iface}.device)
+              band=$(uci -q get wireless.${dev}.band)
+              channel=$(uci -q get wireless.${dev}.channel)
+              
+              uci set wireless.${iface}.disabled='0'
+              uci set wireless.${iface}.encryption='psk2'
+              uci set wireless.${iface}.key="$WIFI_PASS"
+              
+              if [ "$band" = "2g" ] || { [ -z "$band" ] && [ -n "$channel" ] && [ "$channel" -le 14 ]; }; then
+                  uci set wireless.${iface}.ssid="$SSID_24G"
+              else
+                  count_5g=$((count_5g + 1))
+                  if [ "$count_5g" -eq 1 ]; then
+                      uci set wireless.${iface}.ssid="$SSID_5G1"
+                  else
+                      uci set wireless.${iface}.ssid="$SSID_5G2"
+                  fi
+              fi
+          done
+          uci commit wireless
+          wifi reload
+
+          # 4. 默认开启硬件加速 & FullCone NAT (后台防火墙页面可随时取消勾选关闭)
+          uci set firewall.@defaults[0].flow_offloading='1'
+          uci set firewall.@defaults[0].flow_offloading_hw='1'
+          uci set firewall.@defaults[0].fullcone='1'
+          uci commit firewall
+
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-custom-settings
+
+          # WAN/LAN 网段冲突自动避让 (如上级为 192.168.1.1 则自动变为 192.168.2.1)
+          mkdir -p files/etc/hotplug.d/iface
+          cat << 'EOF' > files/etc/hotplug.d/iface/95-auto-lan-ip
+          #!/bin/sh
+          [ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan" ] || exit 0
+          . /lib/functions/network.sh
+          network_get_ipaddr wan_ip wan
+          [ -z "$wan_ip" ] && exit 0
+          lan_ip=$(uci -q get network.lan.ipaddr)
+          [ -z "$lan_ip" ] && exit 0
+
+          wan_subnet=$(echo "$wan_ip" | cut -d. -f1-3)
+          lan_subnet=$(echo "$lan_ip" | cut -d. -f1-3)
+
+          if [ "$wan_subnet" = "$lan_subnet" ]; then
+              third_octet=$(echo "$lan_ip" | cut -d. -f3)
+              new_third=$((third_octet + 1))
+              [ "$new_third" -ge 255 ] && new_third=2
+              prefix=$(echo "$lan_ip" | cut -d. -f1-2)
+              new_lan_ip="${prefix}.${new_third}.1"
+              uci set network.lan.ipaddr="$new_lan_ip"
+              uci commit network
+              /etc/init.d/network reload
+              /etc/init.d/dnsmasq restart
+          fi
+          EOF
+          chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
+
+      - name: 7. 加载 seed.config 并预置系统 gn 跳过源码编译
+        run: |
+          cp seed.config openwrt/.config
+          cd openwrt
+          make defconfig
+          mkdir -p staging_dir/hostpkg/bin staging_dir/hostpkg/stamp
+          cp -f /usr/bin/gn staging_dir/hostpkg/bin/gn
+          touch staging_dir/hostpkg/stamp/.gn_installed
+
+      - name: 8. 下载源码包并编译固件
+        working-directory: ./openwrt
+        run: |
+          make download -j$(nproc)
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 9. 打包并上传固件到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Build-${{ github.run_number }}
+          name: ImmortalWRT-JDCloud-RE-CS-02-${{ github.run_number }}
+          files: openwrt/bin/targets/qualcommax/ipq60xx/*jdcloud*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
