@@ -11,15 +11,12 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: 1. 检出当前仓库
-        uses: actions/checkout@v4
-
-      - name: 2. 清理磁盘空间
+      - name: 1. 清理磁盘空间
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
           df -h
 
-      - name: 3. 安装编译依赖环境
+      - name: 2. 安装编译依赖环境
         run: |
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
@@ -30,7 +27,7 @@ jobs:
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
-      - name: 4. 仅拉取 VIKINGYFY 源码与自用插件源
+      - name: 3. 拉取 VIKINGYFY 源码与插件源
         run: |
           GH="https://github.com"
           git clone -b owrt --single-branch "${GH}/VIKINGYFY/immortalwrt.git" vikingyfy-wrt
@@ -39,7 +36,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a -f
 
-      - name: 5. 注入定制配置 (中文/三频Wi-Fi/硬件加速/IP自动避让)
+      - name: 4. 注入定制配置 (中文/三频Wi-Fi/硬件加速/IP自动避让)
         working-directory: ./vikingyfy-wrt
         run: |
           mkdir -p files/etc/uci-defaults
@@ -118,15 +115,54 @@ jobs:
           EOF
           chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
 
-      - name: 6. 加载配置并编译固件
+      - name: 5. 生成干净无空格的配置文件并编译
+        working-directory: ./vikingyfy-wrt
         run: |
-          cp seed.config vikingyfy-wrt/.config
-          cd vikingyfy-wrt
+          cat << 'EOF' | sed 's/^[ \t]*//' > .config
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq60xx=y
+          CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-base=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-argon-config=y
+          CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y
+          CONFIG_PACKAGE_kmod-nft-fullcone=y
+          CONFIG_PACKAGE_iptables-mod-fullconenat=y
+          CONFIG_PACKAGE_luci-app-samba4=y
+          CONFIG_PACKAGE_luci-i18n-samba4-zh-cn=y
+          CONFIG_PACKAGE_luci-app-aria2=y
+          CONFIG_PACKAGE_luci-i18n-aria2-zh-cn=y
+          CONFIG_PACKAGE_ariang=y
+          CONFIG_PACKAGE_luci-app-passwall=y
+          CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ChinaDNS_NG=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy=n
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_sing-box=n
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust=n
+          CONFIG_PACKAGE_luci-app-adguardhome=y
+          CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y
+          CONFIG_PACKAGE_luci-app-mosdns=y
+          CONFIG_PACKAGE_luci-i18n-mosdns-zh-cn=y
+          CONFIG_PACKAGE_luci-app-lucky=y
+          CONFIG_PACKAGE_luci-i18n-lucky-zh-cn=y
+          CONFIG_PACKAGE_luci-app-wol=y
+          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          EOF
           make defconfig
           make download -j$(nproc)
           make -j$(nproc) || make -j1 V=s
 
-      - name: 7. 上传固件到 GitHub Releases
+      - name: 6. 上传固件到 GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: Build-${{ github.run_number }}
