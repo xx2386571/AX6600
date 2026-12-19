@@ -19,21 +19,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
           df -h
 
-      - name: 3. 安装编译依赖环境 (含 GCC-13 与系统预编译 gn)
+      - name: 3. 安装编译依赖环境 (含系统预编译 gn)
         run: |
           sudo apt-get update
-          sudo apt-get install -y software-properties-common
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-13 g++-13 \
-            gcc-multilib g++-multilib generate-ninja git gperf haveged help2man intltool libc6-dev-i386 \
-            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev \
-            libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
-            p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils \
-            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-13 100
-          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-13 100
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+            generate-ninja git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev \
+            libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool \
+            lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+            python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
+            unzip vim wget xmlto xxd zlib1g-dev
 
       - name: 4. 拉取 VIKINGYFY ImmortalWRT 源码 (owrt 分支)
         run: |
@@ -142,14 +137,44 @@ jobs:
           EOF
           chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
 
-      - name: 7. 加载 seed.config 并预置系统 gn 跳过源码编译
+      - name: 7. 彻底替换 gn 编译规则并加载 seed.config
         run: |
+          # 直接重写 gn 的 Makefile，跳过 C++ 源码编译，直接调用系统预装的 /usr/bin/gn
+          cat << 'EOF' > openwrt/feeds/packages/devel/gn/Makefile
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=gn
+          PKG_VERSION:=2026.06.27
+          PKG_RELEASE:=1
+
+          include $(INCLUDE_DIR)/host-build.mk
+
+          define Host/Prepare
+          	mkdir -p $(HOST_BUILD_DIR)
+          endef
+
+          define Host/Configure
+          endef
+
+          define Host/Compile
+          endef
+
+          define Host/Install
+          	$(INSTALL_DIR) $(STAGING_DIR_HOSTPKG)/bin
+          	$(INSTALL_BIN) /usr/bin/gn $(STAGING_DIR_HOSTPKG)/bin/gn
+          endef
+
+          $(eval $(call HostBuild))
+          EOF
+
           cp seed.config openwrt/.config
           cd openwrt
+          # 彻底关闭所有可能触发 gn 和 rust 漫长编译的可选子包
+          sed -i '/naiveproxy/d' .config
+          sed -i '/NaiveProxy/d' .config
+          echo "# CONFIG_PACKAGE_naiveproxy is not set" >> .config
+          echo "# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy is not set" >> .config
           make defconfig
-          mkdir -p staging_dir/hostpkg/bin staging_dir/hostpkg/stamp
-          cp -f /usr/bin/gn staging_dir/hostpkg/bin/gn
-          touch staging_dir/hostpkg/stamp/.gn_installed
 
       - name: 8. 下载源码包并编译固件
         working-directory: ./openwrt
