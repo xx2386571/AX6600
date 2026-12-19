@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: 1. 检出当前仓库 (读取 seed.config)
+      - name: 1. 检出当前仓库
         uses: actions/checkout@v4
 
       - name: 2. 清理磁盘空间
@@ -30,41 +30,27 @@ jobs:
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
-      - name: 4. 拉取 VIKINGYFY ImmortalWRT 源码 (owrt 分支)
+      - name: 4. 仅拉取 VIKINGYFY 源码与自用插件源
         run: |
           GH="https://github.com"
-          git clone -b owrt --single-branch "${GH}/VIKINGYFY/immortalwrt.git" openwrt
-
-      - name: 5. 添加精简插件源并更新 Feeds
-        working-directory: ./openwrt
-        run: |
-          GH="https://github.com"
-          cat << EOF >> feeds.conf.default
-          src-git vikingyfy ${GH}/VIKINGYFY/packages.git
-          src-git istore ${GH}/linkease/istore.git
-          src-git nas ${GH}/linkease/nas-packages.git
-          src-git nas_luci ${GH}/linkease/nas-packages-luci.git
-          src-git easytier ${GH}/EasyTier/luci-app-easytier.git
-          EOF
+          git clone -b owrt --single-branch "${GH}/VIKINGYFY/immortalwrt.git" vikingyfy-wrt
+          cd vikingyfy-wrt
+          echo "src-git vikingyfy ${GH}/VIKINGYFY/packages.git" >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a -f
 
-      - name: 6. 注入定制配置 (中文/主题/三频Wi-Fi/硬件加速/IP自动避让)
-        working-directory: ./openwrt
+      - name: 5. 注入定制配置 (中文/三频Wi-Fi/硬件加速/IP自动避让)
+        working-directory: ./vikingyfy-wrt
         run: |
           mkdir -p files/etc/uci-defaults
           cat << 'EOF' > files/etc/uci-defaults/99-custom-settings
           #!/bin/sh
-
-          # 1. 默认简体中文 & Argon 主题
           uci set luci.main.lang='zh_cn'
           uci set luci.main.mediaurlbase='/luci-static/argon'
           uci commit luci
 
-          # 2. 默认后台及 SSH 密码为 password
           echo -e "password\npassword" | passwd root
 
-          # 3. 开启所有无线频段并区分 2.4G / 5G1 / 5G2 命名
           SSID_24G="ImmortalWrt_2.4G"
           SSID_5G1="ImmortalWrt_5G1"
           SSID_5G2="ImmortalWrt_5G2"
@@ -80,11 +66,9 @@ jobs:
               dev=$(uci -q get wireless.${iface}.device)
               band=$(uci -q get wireless.${dev}.band)
               channel=$(uci -q get wireless.${dev}.channel)
-              
               uci set wireless.${iface}.disabled='0'
               uci set wireless.${iface}.encryption='psk2'
               uci set wireless.${iface}.key="$WIFI_PASS"
-              
               if [ "$band" = "2g" ] || { [ -z "$band" ] && [ -n "$channel" ] && [ "$channel" -le 14 ]; }; then
                   uci set wireless.${iface}.ssid="$SSID_24G"
               else
@@ -99,17 +83,14 @@ jobs:
           uci commit wireless
           wifi reload
 
-          # 4. 默认开启硬件加速 & FullCone NAT (后台防火墙页面可随时取消勾选关闭)
           uci set firewall.@defaults[0].flow_offloading='1'
           uci set firewall.@defaults[0].flow_offloading_hw='1'
           uci set firewall.@defaults[0].fullcone='1'
           uci commit firewall
-
           exit 0
           EOF
           chmod +x files/etc/uci-defaults/99-custom-settings
 
-          # WAN/LAN 网段冲突自动避让 (如上级为 192.168.1.1 则自动变为 192.168.2.1)
           mkdir -p files/etc/hotplug.d/iface
           cat << 'EOF' > files/etc/hotplug.d/iface/95-auto-lan-ip
           #!/bin/sh
@@ -137,38 +118,19 @@ jobs:
           EOF
           chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
 
-      - name: 7. 加载 seed.config 并剔除 libcronet 与 Rust 重型依赖
+      - name: 6. 加载配置并编译固件
         run: |
-          cp seed.config openwrt/.config
-          cd openwrt
-          cat << 'EOF' >> .config
-          # 彻底禁用触发 libcronet/gn 和 Rust 漫长编译的组件 (保留 Xray + Hysteria2)
-          CONFIG_PACKAGE_libcronet=n
-          CONFIG_PACKAGE_naiveproxy=n
-          CONFIG_PACKAGE_sing-box=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_sing-box=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_tuic_client=n
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
-          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ChinaDNS_NG=y
-          EOF
+          cp seed.config vikingyfy-wrt/.config
+          cd vikingyfy-wrt
           make defconfig
-
-      - name: 8. 下载源码包并编译固件
-        working-directory: ./openwrt
-        run: |
           make download -j$(nproc)
           make -j$(nproc) || make -j1 V=s
 
-      - name: 9. 打包并上传固件到 GitHub Releases
+      - name: 7. 上传固件到 GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: Build-${{ github.run_number }}
           name: ImmortalWRT-JDCloud-RE-CS-02-${{ github.run_number }}
-          files: openwrt/bin/targets/qualcommax/ipq60xx/*jdcloud*
+          files: vikingyfy-wrt/bin/targets/qualcommax/ipq60xx/*jdcloud*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
