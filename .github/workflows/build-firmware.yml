@@ -115,14 +115,36 @@ jobs:
           EOF
           chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
 
-      - name: 5. 生成配置、关闭 sing-box 的 libcronet 依赖并编译
+      - name: 5. 生成配置、用空壳包替换 sing-box 满足 PassWall 依赖并编译
         working-directory: ./vikingyfy-wrt
         run: |
-          # 删除 gn 和 libcronet 目录，并剥离 sing-box Makefile 中对 libcronet 的依赖
+          # 删除报错的 gn / libcronet，并将 sing-box 替换为空壳包以零报错满足 PassWall 打包依赖
           rm -rf feeds/packages/devel/gn feeds/packages/libs/libcronet
           ./scripts/feeds uninstall gn libcronet || true
-          find feeds/ package/ -name "Makefile" -path "*sing-box*" -exec sed -i 's/+libcronet//g' {} +
-          find feeds/ package/ -name "Makefile" -path "*sing-box*" -exec sed -i 's/with_naive_outbound/without_naive_outbound/g' {} +
+
+          for sb_mk in $(find feeds/ package/ -name "Makefile" -path "*sing-box*"); do
+          cat << 'EOF' > "$sb_mk"
+          include $(TOPDIR)/rules.mk
+          PKG_NAME:=sing-box
+          PKG_VERSION:=1.14.9
+          PKG_RELEASE:=1
+          include $(INCLUDE_DIR)/package.mk
+          define Package/sing-box
+            SECTION:=net
+            CATEGORY:=Network
+            TITLE:=sing-box dummy package
+          endef
+          define Build/Prepare
+          	mkdir -p $(PKG_BUILD_DIR)
+          endef
+          define Build/Compile
+          endef
+          define Package/sing-box/install
+          	$(INSTALL_DIR) $(1)/usr/bin
+          endef
+          $(eval $(call BuildPackage,sing-box))
+          EOF
+          done
 
           cat << 'EOF' | sed 's/^[ \t]*//' > .config
           CONFIG_TARGET_qualcommax=y
@@ -165,7 +187,6 @@ jobs:
 
           make defconfig
 
-          # 仅剔除 libcronet / naiveproxy / rust 依赖，保留纯净 Go 版 sing-box
           sed -i '/CONFIG_PACKAGE_libcronet/d' .config
           sed -i '/CONFIG_PACKAGE_naiveproxy/d' .config
           sed -i '/NaiveProxy/d' .config
