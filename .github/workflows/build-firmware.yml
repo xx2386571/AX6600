@@ -115,12 +115,14 @@ jobs:
           EOF
           chmod +x files/etc/hotplug.d/iface/95-auto-lan-ip
 
-      - name: 5. 生成配置、强行剔除 gn 毒瘤依赖并编译
+      - name: 5. 生成配置、关闭 sing-box 的 libcronet 依赖并编译
         working-directory: ./vikingyfy-wrt
         run: |
-          # 直接删掉源码里会导致报错的 gn 和 libcronet 目录，彻底断绝编译可能
+          # 删除 gn 和 libcronet 目录，并剥离 sing-box Makefile 中对 libcronet 的依赖
           rm -rf feeds/packages/devel/gn feeds/packages/libs/libcronet
           ./scripts/feeds uninstall gn libcronet || true
+          find feeds/ package/ -name "Makefile" -path "*sing-box*" -exec sed -i 's/+libcronet//g' {} +
+          find feeds/ package/ -name "Makefile" -path "*sing-box*" -exec sed -i 's/with_naive_outbound/without_naive_outbound/g' {} +
 
           cat << 'EOF' | sed 's/^[ \t]*//' > .config
           CONFIG_TARGET_qualcommax=y
@@ -146,6 +148,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-passwall=y
           CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
           CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_sing-box=y
           CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
           CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ChinaDNS_NG=y
           CONFIG_PACKAGE_luci-app-adguardhome=y
@@ -162,12 +165,10 @@ jobs:
 
           make defconfig
 
-          # 再次从最终生成的 .config 中强制抹除所有 libcronet / naiveproxy / sing-box / shadowsocks-rust
+          # 仅剔除 libcronet / naiveproxy / rust 依赖，保留纯净 Go 版 sing-box
           sed -i '/CONFIG_PACKAGE_libcronet/d' .config
           sed -i '/CONFIG_PACKAGE_naiveproxy/d' .config
-          sed -i '/CONFIG_PACKAGE_sing-box/d' .config
           sed -i '/NaiveProxy/d' .config
-          sed -i '/sing-box/d' .config
           sed -i '/Shadowsocks_Rust/d' .config
           sed -i '/tuic/d' .config
 
